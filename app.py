@@ -1,6 +1,5 @@
 import streamlit as st
 import pandas as pd
-import pandas_ta as ta
 import plotly.graph_objects as go
 from datetime import date, timedelta
 from nepse_data_api import Nepse
@@ -8,6 +7,16 @@ from portfolio import show_portfolio
 
 st.set_page_config(page_title="मेरो NEPSE Ultimate एप", layout="wide")
 st.title("📈 मेरो व्यक्तिगत NEPSE Ultimate एनालिटिक्स")
+
+def calc_ema(series, span=10):
+    return series.ewm(span=span, adjust=False).mean()
+
+def calc_rsi(series, period=14):
+    delta = series.diff()
+    gain = delta.clip(lower=0).rolling(window=period).mean()
+    loss = (-delta.clip(upper=0)).rolling(window=period).mean()
+    rs = gain / loss
+    return 100 - (100 / (1 + rs))
 
 @st.cache_data(ttl=300)
 def load_live_data():
@@ -78,7 +87,7 @@ try:
                         cc = 'closePrice' if ('closePrice' in g.columns and g['closePrice'].notna().any()) else 'ltp'
                         g[cc] = pd.to_numeric(g[cc], errors='coerce')
                         g['totalTradeQuantity'] = pd.to_numeric(g['totalTradeQuantity'], errors='coerce')
-                        ema10, rsi14 = ta.ema(g[cc], length=10).iloc[-1], ta.rsi(g[cc], length=14).iloc[-1]
+                        ema10, rsi14 = calc_ema(g[cc], 10).iloc[-1], calc_rsi(g[cc], 14).iloc[-1]
                         lp, av, lv = g[cc].iloc[-1], g['totalTradeQuantity'].iloc[:-1].mean(), g['totalTradeQuantity'].iloc[-1]
                         if pd.notna(rsi14) and pd.notna(ema10):
                             rows.append({'Symbol': sym, 'Close': round(lp, 2), '10_EMA': round(ema10, 2), 'RSI_14': round(rsi14, 2), 'Above_EMA': lp > ema10, 'Vol_Ratio': round(lv / av, 2) if av > 0 else 0})
@@ -121,16 +130,14 @@ try:
                 for c in ['openPrice', 'highPrice', 'lowPrice', 'closePrice', 'ltp']:
                     if c in h.columns: h[c] = pd.to_numeric(h[c], errors='coerce')
                 cc = 'closePrice' if ('closePrice' in h.columns and h['closePrice'].notna().any()) else 'ltp'
-                h['EMA10'], h['RSI14'] = ta.ema(h[cc], length=10), ta.rsi(h[cc], length=14)
-                bb = ta.bbands(h[cc], length=14)
+                h['EMA10'], h['RSI14'] = calc_ema(h[cc], 10), calc_rsi(h[cc], 14)
+                sma14 = h[cc].rolling(14).mean()
+                std14 = h[cc].rolling(14).std()
                 fig = go.Figure()
                 fig.add_trace(go.Candlestick(x=h['businessDate'], open=h['openPrice'], high=h['highPrice'], low=h['lowPrice'], close=h[cc], name="Price"))
                 fig.add_trace(go.Scatter(x=h['businessDate'], y=h['EMA10'], line=dict(color='orange', width=2), name="10 EMA"))
-                if bb is not None and not bb.empty:
-                    u_c = [c for c in bb.columns if c.startswith('BBU')][0]
-                    l_c = [c for c in bb.columns if c.startswith('BBL')][0]
-                    fig.add_trace(go.Scatter(x=h['businessDate'], y=bb[u_c], line=dict(color='blue', dash='dot'), name="BB Upper"))
-                    fig.add_trace(go.Scatter(x=h['businessDate'], y=bb[l_c], line=dict(color='blue', dash='dot'), name="BB Lower"))
+                fig.add_trace(go.Scatter(x=h['businessDate'], y=sma14 + 2*std14, line=dict(color='blue', dash='dot'), name="BB Upper"))
+                fig.add_trace(go.Scatter(x=h['businessDate'], y=sma14 - 2*std14, line=dict(color='blue', dash='dot'), name="BB Lower"))
                 fig.update_layout(title=f"{sym_c} Technical Chart", xaxis_rangeslider_visible=False, height=450)
                 st.plotly_chart(fig, use_container_width=True)
                 last = h.iloc[-1]
