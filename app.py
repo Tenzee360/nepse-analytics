@@ -8,57 +8,77 @@ from portfolio import show_portfolio
 st.set_page_config(page_title="मेरो NEPSE Ultimate एप", layout="wide")
 st.title("📈 मेरो व्यक्तिगत NEPSE Ultimate एनालिटिक्स")
 
-def calc_ema(series, span=10):
-    return series.ewm(span=span, adjust=False).mean()
+def calc_ema(s, span=10):
+    return s.ewm(span=span, adjust=False).mean()
 
-def calc_rsi(series, period=14):
-    delta = series.diff()
-    gain = delta.clip(lower=0).rolling(window=period).mean()
-    loss = (-delta.clip(upper=0)).rolling(window=period).mean()
-    rs = gain / loss
-    return 100 - (100 / (1 + rs))
+def calc_rsi(s, period=14):
+    d = s.diff()
+    g = d.clip(lower=0).rolling(period).mean()
+    l = (-d.clip(upper=0)).rolling(period).mean()
+    return 100 - (100 / (1 + (g / l)))
 
-def get_col(df_in, candidates):
-    for c in candidates:
-        if c in df_in.columns:
-            return c
+def get_col(df_in, names):
+    for n in names:
+        if n in df_in.columns:
+            return n
     return None
+
+def is_valid_df(d):
+    return isinstance(d, pd.DataFrame) and not d.empty and 'symbol' in d.columns and len(d) > 10
 
 @st.cache_data(ttl=300)
 def load_live_data():
     nepse = Nepse()
-    status = nepse.get_market_status()
-    data = nepse.get_stocks()
-    if not data:
-        for i in range(7):
+    try:
+        status = nepse.get_market_status()
+    except Exception:
+        status = {'isOpen': 'CLOSED'}
+
+    try:
+        df_now = pd.DataFrame(nepse.get_stocks())
+        if is_valid_df(df_now):
+            return status, df_now
+    except Exception:
+        pass
+
+    for i in range(0, 10):
+        try:
             d_str = (date.today() - timedelta(days=i)).strftime("%Y-%m-%d")
-            data = nepse.get_stocks(date=d_str)
-            if data: break
-    return status, pd.DataFrame(data)
+            df_past = pd.DataFrame(nepse.get_stocks(date=d_str))
+            if is_valid_df(df_past):
+                return status, df_past
+        except Exception:
+            continue
+    return status, pd.DataFrame()
 
 @st.cache_data(ttl=3600)
 def load_history(num_days=25):
     nepse = Nepse()
     all_days = []
     for i in range(num_days):
-        d_str = (date.today() - timedelta(days=i)).strftime("%Y-%m-%d")
-        day_data = nepse.get_stocks(date=d_str)
-        if day_data:
-            t_df = pd.DataFrame(day_data)
-            if 'businessDate' not in t_df.columns: t_df['businessDate'] = d_str
-            all_days.append(t_df)
+        try:
+            d_str = (date.today() - timedelta(days=i)).strftime("%Y-%m-%d")
+            t_df = pd.DataFrame(nepse.get_stocks(date=d_str))
+            if is_valid_df(t_df):
+                if 'businessDate' not in t_df.columns:
+                    t_df['businessDate'] = d_str
+                all_days.append(t_df)
+        except Exception:
+            continue
     return pd.concat(all_days, ignore_index=True) if all_days else pd.DataFrame()
 
 if st.sidebar.button("🔄 Refresh All Data"):
     st.cache_data.clear()
 
-try:
-    with st.spinner("नेप्सेबाट डाटा तान्दैछ..."):
-        status, df = load_live_data()
+with st.spinner("नेप्सेबाट डाटा तान्दैछ..."):
+    status, df = load_live_data()
 
-    is_open = "🟢 खुला (OPEN)" if status.get('isOpen') == 'OPEN' else "🔴 बन्द (CLOSED)"
-    st.sidebar.success(f"बजार अवस्था: {is_open}")
+is_open = "🟢 खुला (OPEN)" if isinstance(status, dict) and status.get('isOpen') == 'OPEN' else "🔴 बन्द (CLOSED)"
+st.sidebar.success(f"बजार अवस्था: {is_open}")
 
+if not is_valid_df(df):
+    st.warning("⚠️ नेप्सेको सर्भर अहिले अपडेट हुँदैछ। कृपया केही बेरमा बायाँ मेनुबाट Refresh थिच्नुहोला।")
+else:
     t1, t2, t3, t4, t5, t6 = st.tabs([
         "📊 Market", "🚀 Gainers/Losers", "⚡ Tech Scanner",
         "🕵️ Broker/Floorsheet", "🕯️ Pro Chart", "💼 My Portfolio"
@@ -75,22 +95,18 @@ try:
         v_col = get_col(df, ['totalTradeQuantity', 'totalTradedQuantity', 'volume', 'shareTraded'])
         chg_col = get_col(df, ['percentageChange', 'percentChange', 'changePercent'])
         prev_col = get_col(df, ['previousClose', 'previousDayClosePrice'])
-
         if not chg_col and p_col and prev_col:
             df[p_col] = pd.to_numeric(df[p_col], errors='coerce')
             df[prev_col] = pd.to_numeric(df[prev_col], errors='coerce')
-            df['calc_change_%'] = ((df[p_col] - df[prev_col]) / df[prev_col] * 100).round(2)
-            chg_col = 'calc_change_%'
-
+            df['Change_%'] = ((df[p_col] - df[prev_col]) / df[prev_col] * 100).round(2)
+            chg_col = 'Change_%'
         if chg_col and p_col:
             df[chg_col] = pd.to_numeric(df[chg_col], errors='coerce')
-            show_cols = [c for c in ['symbol', p_col, chg_col, v_col] if c]
+            cols = [c for c in ['symbol', p_col, chg_col, v_col] if c]
             c1.success("🟢 Top 10 Gainers")
-            c1.dataframe(df.sort_values(by=chg_col, ascending=False).head(10)[show_cols])
+            c1.dataframe(df.sort_values(by=chg_col, ascending=False).head(10)[cols])
             c2.error("🔴 Top 10 Losers")
-            c2.dataframe(df.sort_values(by=chg_col, ascending=True).head(10)[show_cols])
-        else:
-            st.warning("मूल्य परिवर्तन डाटा उपलब्ध छैन।")
+            c2.dataframe(df.sort_values(by=chg_col, ascending=True).head(10)[cols])
 
     with t3:
         st.subheader("⚡ All-Stock Technical Scanner")
@@ -101,7 +117,7 @@ try:
         if st.button("🚀 सबै कम्पनी स्क्यान गर्नुहोस्"):
             h_all = load_history(25)
             rows = []
-            if not h_all.empty and 'symbol' in h_all.columns:
+            if is_valid_df(h_all):
                 v_c = get_col(h_all, ['totalTradeQuantity', 'totalTradedQuantity', 'volume', 'shareTraded'])
                 for sym, g in h_all.groupby('symbol'):
                     g = g.drop_duplicates(subset=['businessDate']).sort_values(by='businessDate')
@@ -111,22 +127,20 @@ try:
                             g[cc] = pd.to_numeric(g[cc], errors='coerce')
                             ema10, rsi14 = calc_ema(g[cc], 10).iloc[-1], calc_rsi(g[cc], 14).iloc[-1]
                             lp = g[cc].iloc[-1]
-                            vol_ratio = 0
+                            vr = 0
                             if v_c:
                                 g[v_c] = pd.to_numeric(g[v_c], errors='coerce')
                                 av, lv = g[v_c].iloc[:-1].mean(), g[v_c].iloc[-1]
-                                vol_ratio = round(lv / av, 2) if (pd.notna(av) and av > 0) else 0
+                                vr = round(lv / av, 2) if (pd.notna(av) and av > 0) else 0
                             if pd.notna(rsi14) and pd.notna(ema10):
-                                rows.append({'Symbol': sym, 'Close': round(lp, 2), '10_EMA': round(ema10, 2), 'RSI_14': round(rsi14, 2), 'Above_EMA': lp > ema10, 'Vol_Ratio': vol_ratio})
+                                rows.append({'Symbol': sym, 'Close': round(lp, 2), '10_EMA': round(ema10, 2), 'RSI_14': round(rsi14, 2), 'Above_EMA': lp > ema10, 'Vol_Ratio': vr})
             rdf = pd.DataFrame(rows)
             if not rdf.empty:
                 rdf = rdf[rdf['RSI_14'] <= max_rsi]
                 if above_ema: rdf = rdf[rdf['Above_EMA'] == True]
                 if vol_spike: rdf = rdf[rdf['Vol_Ratio'] >= 1.5]
-                st.success(f"सर्त मिलेका कम्पनीहरू: *{len(rdf)}*")
+                st.success(f"सर्त मिलेका कम्पनीहरू: **{len(rdf)}**")
                 st.dataframe(rdf.sort_values(by='RSI_14'), use_container_width=True)
-            else:
-                st.warning("सर्त मिल्ने कम्पनी भेटिएन।")
 
     with t4:
         st.subheader("🕵️ Broker Accumulation / Distribution")
@@ -155,33 +169,29 @@ try:
         days = st.slider("दिन संख्या:", 20, 60, 40)
         if st.button("📊 चार्ट देखाउनुहोस्"):
             fh = load_history(days)
-            if not fh.empty:
+            if is_valid_df(fh):
                 h = fh[fh['symbol'] == sym_c].drop_duplicates(subset=['businessDate']).sort_values(by='businessDate').copy()
                 for c in ['openPrice', 'highPrice', 'lowPrice', 'closePrice', 'ltp']:
                     if c in h.columns: h[c] = pd.to_numeric(h[c], errors='coerce')
                 cc = get_col(h, ['closePrice', 'ltp'])
-                h['EMA10'], h['RSI14'] = calc_ema(h[cc], 10), calc_rsi(h[cc], 14)
-                sma14 = h[cc].rolling(14).mean()
-                std14 = h[cc].rolling(14).std()
-                fig = go.Figure()
-                fig.add_trace(go.Candlestick(x=h['businessDate'], open=h['openPrice'], high=h['highPrice'], low=h['lowPrice'], close=h[cc], name="Price"))
-                fig.add_trace(go.Scatter(x=h['businessDate'], y=h['EMA10'], line=dict(color='orange', width=2), name="10 EMA"))
-                fig.add_trace(go.Scatter(x=h['businessDate'], y=sma14 + 2*std14, line=dict(color='blue', dash='dot'), name="BB Upper"))
-                fig.add_trace(go.Scatter(x=h['businessDate'], y=sma14 - 2*std14, line=dict(color='blue', dash='dot'), name="BB Lower"))
-                fig.update_layout(title=f"{sym_c} Technical Chart", xaxis_rangeslider_visible=False, height=450)
-                st.plotly_chart(fig, use_container_width=True)
-                last = h.iloc[-1]
-                piv = (last['highPrice'] + last['lowPrice'] + last[cc]) / 3
-                r1, s1 = (2 * piv) - last['lowPrice'], (2 * piv) - last['highPrice']
-                hmax, lmin = h['highPrice'].max(), h['lowPrice'].min()
-                diff = hmax - lmin
-                m1, m2, m3 = st.columns(3)
-                m1.info(f"*RSI (14):* {last['RSI14']:.2f}" if pd.notna(last['RSI14']) else "*RSI (14):* N/A")
-                m2.success(f"*Pivot:* R1: {r1:.2f} | P: {piv:.2f} | S1: {s1:.2f}")
-                m3.warning(f"*Fib:* 38.2%: {hmax - 0.382*diff:.2f} | 50%: {hmax - 0.5*diff:.2f} | 61.8%: {hmax - 0.618*diff:.2f}")
+                if cc and not h.empty:
+                    h['EMA10'], h['RSI14'] = calc_ema(h[cc], 10), calc_rsi(h[cc], 14)
+                    sma14, std14 = h[cc].rolling(14).mean(), h[cc].rolling(14).std()
+                    fig = go.Figure()
+                    fig.add_trace(go.Candlestick(x=h['businessDate'], open=h['openPrice'], high=h['highPrice'], low=h['lowPrice'], close=h[cc], name="Price"))
+                    fig.add_trace(go.Scatter(x=h['businessDate'], y=h['EMA10'], line=dict(color='orange', width=2), name="10 EMA"))
+                    fig.add_trace(go.Scatter(x=h['businessDate'], y=sma14 + 2*std14, line=dict(color='blue', dash='dot'), name="BB Upper"))
+                    fig.add_trace(go.Scatter(x=h['businessDate'], y=sma14 - 2*std14, line=dict(color='blue', dash='dot'), name="BB Lower"))
+                    fig.update_layout(title=f"{sym_c} Technical Chart", xaxis_rangeslider_visible=False, height=450)
+                    st.plotly_chart(fig, use_container_width=True)
+                    last = h.iloc[-1]
+                    piv = (last['highPrice'] + last['lowPrice'] + last[cc]) / 3
+                    r1, s1 = (2 * piv) - last['lowPrice'], (2 * piv) - last['highPrice']
+                    hmax, lmin = h['highPrice'].max(), h['lowPrice'].min()
+                    diff = hmax - lmin
+                    m1, m2, m3 = st.columns(3)
+                    m1.info(f"**RSI (14):** {last['RSI14']:.2f}" if pd.notna(last['RSI14']) else "**RSI (14):** N/A")
+                    m2.success(f"**Pivot:** R1: {r1:.2f} | P: {piv:.2f} | S1: {s1:.2f}")
+                    m3.warning(f"**Fib:** 38.2%: {hmax - 0.382*diff:.2f} | 50%: {hmax - 0.5*diff:.2f} | 61.8%: {hmax - 0.618*diff:.2f}")
 
     with t6:
-        show_portfolio(df)
-
-except Exception as e:
-    st.error(f"समस्या आयो: {e}")
