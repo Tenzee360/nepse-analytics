@@ -18,6 +18,12 @@ def calc_rsi(series, period=14):
     rs = gain / loss
     return 100 - (100 / (1 + rs))
 
+def get_col(df_in, candidates):
+    for c in candidates:
+        if c in df_in.columns:
+            return c
+    return None
+
 @st.cache_data(ttl=300)
 def load_live_data():
     nepse = Nepse()
@@ -65,11 +71,26 @@ try:
 
     with t2:
         c1, c2 = st.columns(2)
-        if 'percentageChange' in df.columns:
+        p_col = get_col(df, ['ltp', 'closePrice', 'lastTradedPrice'])
+        v_col = get_col(df, ['totalTradeQuantity', 'totalTradedQuantity', 'volume', 'shareTraded'])
+        chg_col = get_col(df, ['percentageChange', 'percentChange', 'changePercent'])
+        prev_col = get_col(df, ['previousClose', 'previousDayClosePrice'])
+
+        if not chg_col and p_col and prev_col:
+            df[p_col] = pd.to_numeric(df[p_col], errors='coerce')
+            df[prev_col] = pd.to_numeric(df[prev_col], errors='coerce')
+            df['calc_change_%'] = ((df[p_col] - df[prev_col]) / df[prev_col] * 100).round(2)
+            chg_col = 'calc_change_%'
+
+        if chg_col and p_col:
+            df[chg_col] = pd.to_numeric(df[chg_col], errors='coerce')
+            show_cols = [c for c in ['symbol', p_col, chg_col, v_col] if c]
             c1.success("🟢 Top 10 Gainers")
-            c1.dataframe(df.sort_values(by='percentageChange', ascending=False).head(10)[['symbol', 'ltp', 'percentageChange', 'totalTradeQuantity']])
+            c1.dataframe(df.sort_values(by=chg_col, ascending=False).head(10)[show_cols])
             c2.error("🔴 Top 10 Losers")
-            c2.dataframe(df.sort_values(by='percentageChange', ascending=True).head(10)[['symbol', 'ltp', 'percentageChange', 'totalTradeQuantity']])
+            c2.dataframe(df.sort_values(by=chg_col, ascending=True).head(10)[show_cols])
+        else:
+            st.warning("मूल्य परिवर्तन डाटा उपलब्ध छैन।")
 
     with t3:
         st.subheader("⚡ All-Stock Technical Scanner")
@@ -80,23 +101,32 @@ try:
         if st.button("🚀 सबै कम्पनी स्क्यान गर्नुहोस्"):
             h_all = load_history(25)
             rows = []
-            if not h_all.empty:
+            if not h_all.empty and 'symbol' in h_all.columns:
+                v_c = get_col(h_all, ['totalTradeQuantity', 'totalTradedQuantity', 'volume', 'shareTraded'])
                 for sym, g in h_all.groupby('symbol'):
                     g = g.drop_duplicates(subset=['businessDate']).sort_values(by='businessDate')
                     if len(g) >= 15:
-                        cc = 'closePrice' if ('closePrice' in g.columns and g['closePrice'].notna().any()) else 'ltp'
-                        g[cc] = pd.to_numeric(g[cc], errors='coerce')
-                        g['totalTradeQuantity'] = pd.to_numeric(g['totalTradeQuantity'], errors='coerce')
-                        ema10, rsi14 = calc_ema(g[cc], 10).iloc[-1], calc_rsi(g[cc], 14).iloc[-1]
-                        lp, av, lv = g[cc].iloc[-1], g['totalTradeQuantity'].iloc[:-1].mean(), g['totalTradeQuantity'].iloc[-1]
-                        if pd.notna(rsi14) and pd.notna(ema10):
-                            rows.append({'Symbol': sym, 'Close': round(lp, 2), '10_EMA': round(ema10, 2), 'RSI_14': round(rsi14, 2), 'Above_EMA': lp > ema10, 'Vol_Ratio': round(lv / av, 2) if av > 0 else 0})
+                        cc = get_col(g, ['closePrice', 'ltp', 'lastTradedPrice'])
+                        if cc:
+                            g[cc] = pd.to_numeric(g[cc], errors='coerce')
+                            ema10, rsi14 = calc_ema(g[cc], 10).iloc[-1], calc_rsi(g[cc], 14).iloc[-1]
+                            lp = g[cc].iloc[-1]
+                            vol_ratio = 0
+                            if v_c:
+                                g[v_c] = pd.to_numeric(g[v_c], errors='coerce')
+                                av, lv = g[v_c].iloc[:-1].mean(), g[v_c].iloc[-1]
+                                vol_ratio = round(lv / av, 2) if (pd.notna(av) and av > 0) else 0
+                            if pd.notna(rsi14) and pd.notna(ema10):
+                                rows.append({'Symbol': sym, 'Close': round(lp, 2), '10_EMA': round(ema10, 2), 'RSI_14': round(rsi14, 2), 'Above_EMA': lp > ema10, 'Vol_Ratio': vol_ratio})
             rdf = pd.DataFrame(rows)
             if not rdf.empty:
                 rdf = rdf[rdf['RSI_14'] <= max_rsi]
                 if above_ema: rdf = rdf[rdf['Above_EMA'] == True]
                 if vol_spike: rdf = rdf[rdf['Vol_Ratio'] >= 1.5]
+                st.success(f"सर्त मिलेका कम्पनीहरू: *{len(rdf)}*")
                 st.dataframe(rdf.sort_values(by='RSI_14'), use_container_width=True)
+            else:
+                st.warning("सर्त मिल्ने कम्पनी भेटिएन।")
 
     with t4:
         st.subheader("🕵️ Broker Accumulation / Distribution")
@@ -129,7 +159,7 @@ try:
                 h = fh[fh['symbol'] == sym_c].drop_duplicates(subset=['businessDate']).sort_values(by='businessDate').copy()
                 for c in ['openPrice', 'highPrice', 'lowPrice', 'closePrice', 'ltp']:
                     if c in h.columns: h[c] = pd.to_numeric(h[c], errors='coerce')
-                cc = 'closePrice' if ('closePrice' in h.columns and h['closePrice'].notna().any()) else 'ltp'
+                cc = get_col(h, ['closePrice', 'ltp'])
                 h['EMA10'], h['RSI14'] = calc_ema(h[cc], 10), calc_rsi(h[cc], 14)
                 sma14 = h[cc].rolling(14).mean()
                 std14 = h[cc].rolling(14).std()
