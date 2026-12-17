@@ -195,3 +195,5 @@ else:
                     m3.warning(f"**Fib:** 38.2%: {hmax - 0.382*diff:.2f} | 50%: {hmax - 0.5*diff:.2f} | 61.8%: {hmax - 0.618*diff:.2f}")
 
     with t6:
+                        show_portfolio(df)
+
